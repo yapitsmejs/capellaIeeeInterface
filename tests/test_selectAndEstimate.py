@@ -57,7 +57,7 @@ def _itemsById(*items: CatalogItem) -> dict[str, CatalogItem]:
 
 def testDefaultsAreExported() -> None:
     assert DEFAULT_MIN_PER_GROUP == 20
-    assert DEFAULT_MAX_PER_GROUP == 50
+    assert DEFAULT_MAX_PER_GROUP == 30
     assert DEFAULT_PRODUCTS == frozenset({"GEO"})
 
 
@@ -130,7 +130,7 @@ def testSelectForDownload_defaultMinDropsSmallGroups() -> None:
         *[_item(f"s{n}", day=n + 1) for n in range(5)],
     )
 
-    selected = selectForDownload([big, small], items)  # defaults min=20, max=50
+    selected = selectForDownload([big, small], items)  # defaults min=20, max=30
 
     assert {a.itemId for a in selected} == {f"b{n}" for n in range(20)}
 

@@ -39,7 +39,7 @@ __all__ = [
 ]
 
 DEFAULT_MIN_PER_GROUP = 20
-DEFAULT_MAX_PER_GROUP = 50
+DEFAULT_MAX_PER_GROUP = 30
 DEFAULT_PRODUCTS: frozenset[str] = frozenset({"GEO"})
 _DISK_MARGIN = 1.05
 _input: Callable[[str], str] = input

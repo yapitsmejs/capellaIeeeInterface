@@ -208,13 +208,13 @@ Goal: select which images to download and bound the total before touching imager
 - Component `selectAndEstimate`: apply the `--products` filter (default GEO
   only), **drop groups with fewer than `--min-per-group` members** (default 20 —
   groups below the minimum are not downloaded), then sort each group by
-  `datetime` (newest first) and keep the latest `--max-per-group` (default 50;
+  `datetime` (newest first) and keep the latest `--max-per-group` (default 30;
   `all` for no cap). HEAD the selected data assets → per-asset `Content-Length`;
   sum per group and total. `shutil.disk_usage(downloadRoot)` with a ×1.05
   margin; prompt `y/N`; abort cleanly if declined or insufficient. `minPerGroup`
   and `maxPerGroup` are independent: the minimum is an eligibility gate, the
-  maximum is a per-group cap, so a group of 30 with `min=20, max=50` is kept in
-  full while a group of 10 is dropped entirely. `minPerGroup > maxPerGroup` is a
+  maximum is a per-group cap, so a group of 40 with `min=20, max=30` is capped to
+  its latest 30 while a group of 10 is dropped entirely. `minPerGroup > maxPerGroup` is a
   contradictory configuration and raises `ValueError`.
 - DoD: a run with `max` set downloads ≤ max images per group; a run with `all`
   selects the entire dataset; the `--products` filter restricts which product
@@ -224,7 +224,7 @@ Goal: select which images to download and bound the total before touching imager
 - Verify: gate + tests asserting the cap, the minimum gate, the size sum, and
   the abort paths.
 - Result: `selectForDownload(groups, items, *, products, minPerGroup=20,
-  maxPerGroup=50)` is the pure selection -- filter groups by product type (default
+  maxPerGroup=30)` is the pure selection -- filter groups by product type (default
   GEO only), drop groups with `< minPerGroup` members, sort each surviving group
   newest-first by `datetime` (item id as a stable tie-break), cap to the latest
   `maxPerGroup` (or all when `None`). `minPerGroup`/`maxPerGroup` are independent
@@ -236,13 +236,15 @@ Goal: select which images to download and bound the total before touching imager
   a `ConfirmResult`; the size fetcher, free-space probe, and prompt are all
   injectable so the abort paths (insufficient space, user decline, confirmed)
   run with no network or terminal. Live run over all 1582 items with the
-  defaults (GEO, min=20, max=50): the minimum gate drops **257 of 267 groups**
+  defaults (GEO, min=20, max=30): the minimum gate drops **257 of 267 groups**
   (102 singletons, 65 pairs, 26 triples, ... down to two size-16 groups) — only
   the 10 large groups (≥20 members) are eligible, of which 5 are GEO. Selection
-  yields **250 assets across 5 groups** (each capped at exactly 50), bounded
-  total **276.43 GB** spanning 4 AOIs (the dominant `aoi-025` holds the two
-  largest stacks at 88 GB + 86 GB). `scripts/runSelect.py` drives the live
-  validation. Gate green, 100% branch coverage on `selectAndEstimate.py`.
+  yields **150 assets across 5 groups** (each capped at exactly 30), bounded
+  total **165.48 GB**. `scripts/runSelect.py` drives the per-stage validation;
+  `scripts/runDownload.py` is the end-to-end F5 orchestrator (Phase 6) that ties
+  Phase 1→6 together with a `--dry-run` that reports the same bounded total
+  without downloading. Gate green, 100% branch coverage on
+  `selectAndEstimate.py`.
 
 ## Phase 6 — Resumable, reliable downloader (done)
 
@@ -255,14 +257,25 @@ stops it.
   one). Retry loop with backoff for transient HTTP/transport errors; a partial
   file is continued, not restarted. Idempotent: a fully present, correct file is
   skipped.
-- Component `downloadAll` (the orchestrating entry run via F5): tie Phases 1–6
-  together — read catalog → cluster AOIs → metadata pre-pass → group geometries
-  → cap N + estimate + confirm → download every selected asset into
-  `<areaOfInterest>/<groupId>/<itemId>/`, keeping each item's `_extended.json`.
+- Component `downloadAll`: loop over the selection and write each asset via
+  `downloadAsset` into `<downloadRoot>/<aoi>/<groupId>/<itemId>/`, placing the
+  item's cached `_extended.json` alongside the data when a metadata provider is
+  given. (This is the in-process per-asset loop, not the F5 entry.)
+- Entry `scripts/runDownload.py` (the F5 orchestrator): tie Phases 1–6 together
+  — resiliently load the catalog → cluster AOIs → metadata pre-pass (reusing the
+  `.cache/extendedMetadata` cache) → group geometries → select (`--products`,
+  `--min-per-group`, `--max-per-group`) → HEAD/estimate → confirm against free
+  disk space with a y/N prompt → `downloadAll` into `<downloadRoot>`. Supports
+  `--download-root`, `--products {geo,slc,all}`, `--min-per-group`,
+  `--max-per-group N|all`, `--yes` (skip prompt), and `--dry-run` (estimate +
+  confirm, no download).
 - DoD: after a run, every selected asset exists at the expected path with the
   expected size; a rerun after a simulated interruption completes the set.
 - Verify: gate + tests against a local HTTP fixture (tiny `httpx` mock server)
-  asserting resume, retry, skip-if-complete, and correct on-disk layout.
+  asserting resume, retry, skip-if-complete, and correct on-disk layout;
+  `scripts/runDownload.py --dry-run` validates the full wiring live (1582 items
+  → 55 AOIs → 267 groups → 150 assets across 5 groups → 165.48 GB for the
+  GEO/min=20/max=30 defaults) without downloading.
 - Result: `downloadAsset(href, target, expectedSize, *, transport,
   expectedSha256, maxAttempts)` streams the asset with `httpx`, resuming from the
   on-disk partial via HTTP `Range` (a partial file is **continued**, not
