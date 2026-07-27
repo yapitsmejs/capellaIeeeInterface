@@ -205,17 +205,44 @@ Goal: partition each AOI's items into interferometric / change-detection groups.
 
 Goal: select which images to download and bound the total before touching imagery.
 
-- Component `selectAndEstimate`: apply the `--products` filter (default GEO only),
-  then sort each group by `datetime`; keep the latest N (or all when `N` is
-  unset / `all`). HEAD the selected data assets → per-asset `Content-Length`;
+- Component `selectAndEstimate`: apply the `--products` filter (default GEO
+  only), **drop groups with fewer than `--min-per-group` members** (default 20 —
+  groups below the minimum are not downloaded), then sort each group by
+  `datetime` (newest first) and keep the latest `--max-per-group` (default 50;
+  `all` for no cap). HEAD the selected data assets → per-asset `Content-Length`;
   sum per group and total. `shutil.disk_usage(downloadRoot)` with a ×1.05
-  margin; prompt `y/N`; abort cleanly if declined or insufficient.
-- DoD: a run with `N` set downloads ≤ N images per group; a run with `all`
+  margin; prompt `y/N`; abort cleanly if declined or insufficient. `minPerGroup`
+  and `maxPerGroup` are independent: the minimum is an eligibility gate, the
+  maximum is a per-group cap, so a group of 30 with `min=20, max=50` is kept in
+  full while a group of 10 is dropped entirely. `minPerGroup > maxPerGroup` is a
+  contradictory configuration and raises `ValueError`.
+- DoD: a run with `max` set downloads ≤ max images per group; a run with `all`
   selects the entire dataset; the `--products` filter restricts which product
-  types are selected (default GEO only); all report the bounded total and abort
-  on insufficient space or user decline. Tested with a mocked free-space value
-  and a synthetic selection.
-- Verify: gate + tests asserting the cap, the size sum, and the abort paths.
+  types are selected (default GEO only); groups below `min` are not selected;
+  all report the bounded total and abort on insufficient space or user decline.
+  Tested with a mocked free-space value and a synthetic selection.
+- Verify: gate + tests asserting the cap, the minimum gate, the size sum, and
+  the abort paths.
+- Result: `selectForDownload(groups, items, *, products, minPerGroup=20,
+  maxPerGroup=50)` is the pure selection -- filter groups by product type (default
+  GEO only), drop groups with `< minPerGroup` members, sort each surviving group
+  newest-first by `datetime` (item id as a stable tie-break), cap to the latest
+  `maxPerGroup` (or all when `None`). `minPerGroup`/`maxPerGroup` are independent
+  (gate vs cap); `min > max` raises `ValueError`. `estimateTotalBytes` HEADs each
+  selected asset's `Content-Length` (injectable fetcher) and sums per group
+  (keyed by globally-unique `areaOfInterestId/groupId`, since group ids are
+  scoped per AOI) and total. `confirmDownload` checks free space at the download
+  root's nearest existing ancestor with a ×1.05 margin and prompts y/N, returning
+  a `ConfirmResult`; the size fetcher, free-space probe, and prompt are all
+  injectable so the abort paths (insufficient space, user decline, confirmed)
+  run with no network or terminal. Live run over all 1582 items with the
+  defaults (GEO, min=20, max=50): the minimum gate drops **257 of 267 groups**
+  (102 singletons, 65 pairs, 26 triples, ... down to two size-16 groups) — only
+  the 10 large groups (≥20 members) are eligible, of which 5 are GEO. Selection
+  yields **250 assets across 5 groups** (each capped at exactly 50), bounded
+  total **276.43 GB** spanning 4 AOIs (the dominant `aoi-025` holds the two
+  largest stacks at 88 GB + 86 GB). `scripts/runSelect.py` drives the live
+  validation. Gate green, 100% branch coverage on `selectAndEstimate.py`.
 
 ## Phase 6 — Resumable, reliable downloader
 
