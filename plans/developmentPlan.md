@@ -109,7 +109,7 @@ hrefs (no imagery, no extended metadata yet).
   by role (`data`, `metadata`, `overview`, `thumbnail`). Gate green, 100% branch
   coverage on `catalogReader.py`.
 
-## Phase 2 — Area-of-interest clustering
+## Phase 2 — Area-of-interest clustering (done)
 
 Goal: assign each item an `areaOfInterestId` from its footprint.
 
@@ -119,6 +119,23 @@ Goal: assign each item an `areaOfInterestId` from its footprint.
 - DoD: all items assigned; clusters spatially compact; reruns deterministic.
 - Verify: gate + tests with synthetic footprints asserting cluster structure and
   determinism.
+- Result: `clusterAreas(items, epsMeters=200)` returns `{itemId: aoiId}`.
+  Implemented as connected components of the centroid neighbourhood graph
+  (DBSCAN with `min_samples=1`, so every item is assigned — no noise), joining
+  two items when their bbox-centroid great-circle distance is `< epsMeters`.
+  Labels `aoi-NNN` are numbered southwest-to-northeast by mean centroid, so the
+  partition and labels depend only on the footprints — reruns are deterministic
+  regardless of input order (covered by a shuffle test). `epsMeters` is a
+  parameter, default **200 m**, chosen from a live spike over all 1582 items.
+  Findings: every acquisition is a GEO+SLC pair at ~the same centroid, so all
+  cluster sizes are even down to ~200 m; below ~200 m the pairs split (odd sizes,
+  singletons). The dominant AOI has sub-structure — a 376-item core (merged
+  even at 100 m), +66 items at 1–2 km, +12 more at 5–10 km — so eps < ~2 km
+  fragments it. At 200 m the pairs stay intact but the dominant AOI spreads
+  across several `aoi-NNN` folders (~55 areas total); at 5 km it consolidates
+  to one folder (~42 areas). 200 m was chosen deliberately for tighter AOIs.
+  Tune `epsMeters` if areas split or merge unexpectedly. Gate green, 100%
+  branch coverage on `clusterAreas.py`.
 
 ## Phase 3 — Metadata pre-pass (APC vectors)
 
