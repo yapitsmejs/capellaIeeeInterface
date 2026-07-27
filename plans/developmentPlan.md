@@ -87,7 +87,7 @@ one principled similarity test rather than a stack of separate angle tolerances.
   `tests/test_smoke.py`, zero branches → ≥ 90%).
 - DoD: `uv run python scripts/check.py` passes.
 
-## Phase 1 — Catalog reader
+## Phase 1 — Catalog reader (done)
 
 Goal: enumerate every item with its equality keys, footprint, datetime, and asset
 hrefs (no imagery, no extended metadata yet).
@@ -101,6 +101,13 @@ hrefs (no imagery, no extended metadata yet).
   (no network in tests).
 - Verify: gate + a test that the manifest count and equality-key extraction are
   consistent.
+- Result: `readCatalog(COLLECTION_URL)` yields **1582** items (== the
+  collection's 1582 item links), so pystac resolves the relative `../` links
+  correctly. Equality-key breakdown: productType `GEO` 791 / `SLC` 791;
+  platforms `capella-13` (1012) plus 2/3/5/6/7/8/9/10/14; orbit asc 758 / desc
+  824; observation left 714 / right 868; polarization HH 1520 / VV 62. Assets map
+  by role (`data`, `metadata`, `overview`, `thumbnail`). Gate green, 100% branch
+  coverage on `catalogReader.py`.
 
 ## Phase 2 — Area-of-interest clustering
 
