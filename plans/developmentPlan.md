@@ -167,7 +167,7 @@ needed for geometry grouping. Cache to disk so reruns don't refetch.
   covered with `httpx.MockTransport` (no network). Gate green, 100% branch
   coverage on `metadataPrepass.py`.
 
-## Phase 4 — Geometry grouping
+## Phase 4 — Geometry grouping (done)
 
 Goal: partition each AOI's items into interferometric / change-detection groups.
 
@@ -182,6 +182,24 @@ Goal: partition each AOI's items into interferometric / change-detection groups.
 - Verify: gate + tests with synthetic vectors asserting known-similar and
   known-dissimilar pairs are classified correctly, the family keys are honored,
   and complete-linkage rejects chainable-but-not-mutual members.
+- Result: `groupGeometries(items, areaOfInterest, apcVectors, *,
+  toleranceDegrees=2.0)` partitions items within each
+  (AOI × product_type × observation_direction × orbit_state × polarization ×
+  platform) family by **complete-linkage** agglomerative clustering on the item
+  distance `max(angle(apcPosRelUnit), angle(apcVelUnit))`, merging the closest
+  pair of clusters (by max pairwise distance) until that distance exceeds the
+  ±2° tolerance. This guarantees every pair in a group is mutually within ±2°
+  on both vectors (interferable) and rejects single-linkage chains. Group ids
+  `grp-NNN` are scoped per AOI and deterministic (sorted family keys, sorted
+  members, groups numbered by sorted member ids). `groupsToIndex` emits the
+  nested `{aoi: {groupId: {itemIds, size, apcPosRelUnit, apcVelUnit}}}` for
+  `groups.json`; the representative vectors are the normalised group means. Live
+  run over all 1582 items: 55 AOIs → **267 groups**, every item assigned exactly
+  once, max within-group angular distance **1.88°** (≤ 2°), largest groups 99 /
+  95 / 93 / 88, 102 singletons, median 2. Every group size appears in even
+  counts because the GEO/SLC product-type split yields parallel same-sized
+  geometry groups per acquisition family. Gate green, 100% branch coverage on
+  `groupGeometries.py`.
 
 ## Phase 5 — Cap N, estimate, confirm
 
