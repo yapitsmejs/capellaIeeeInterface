@@ -1,0 +1,209 @@
+# Development plan — capella-ieee-interface
+
+Download the Capella Open Data IEEE 2026 GRSS Data Analysis Contest SAR
+collection, **group** items into interferometric / change-detection stacks per
+area of interest, and download only the **latest N** images per group (or the
+entire dataset when `N` is not set). Phased roadmap synthesized from the project
+intake. See [`CONVENTIONS.md`](../CONVENTIONS.md) for naming and test-driven
+conventions; the gate (`uv run python scripts/check.py`) — ruff + format + mypy
++ pytest with branch coverage ≥ 90% — must stay green at every phase.
+
+## Dataset facts (from inspecting the STAC collection + a sample item's extended metadata)
+
+- Collection `capella-open-data-ieee-data-contest` (STAC 1.0). A **flat list of
+  ~1582 items** — no child AOI sub-collections. Item links are relative
+  (`../capella-open-data-by-datetime/...`) and must be resolved against the
+  collection URL.
+- Each item is one Capella X-band **spotlight** acquisition: `sar:product_type`
+  `GEO` or `SLC`, polarization `HH` or `VV`, `platform` `capella-NN`. STAC item
+  assets: the data GeoTIFF (`HH`/`VV`), metadata JSON (`*_extended.json`), a COG
+  preview, a PNG thumbnail.
+- STAC item **properties** carry the cheap equality keys: `sar:product_type`,
+  `sar:observation_direction` (left/right), `sat:orbit_state` (asc/desc),
+  `sar:polarizations`, `platform`, `datetime`, plus `bbox`/`geometry`.
+- The **extended metadata** (`*_extended.json`, ~170 KB each; ~270 MB for all
+  1582 items) carries the geometry vectors needed for grouping:
+  - `collect.state.state_vectors[]` — ECEF **position** + **velocity** over the
+    collect.
+  - `collect.image.center_pixel.target_position` — the **scene-center** ECEF
+    position, with `center_time`.
+  - Interpolate the orbit to `center_time`; APC position relative to scene
+    center = `statePos − targetPos`; APC velocity = `stateVel`.
+- Sizes: GEO GeoTIFF ~1.6 GB, SLC GeoTIFF ~1.2 GB, metadata ~170 KB. Per item
+  ~1.5 GB → **entire dataset ~2–3 TB**. The per-group cap N bounds this to
+  roughly `N × (number of groups)`.
+- S3 serves assets with `Accept-Ranges: bytes` → HTTP Range requests make
+  resumable downloads possible. This is the basis for the reliability target.
+
+## Group definition (v1)
+
+A group = items sharing, **exactly** (the geometry family):
+
+- same **area of interest** (spatial cluster of footprints),
+- same **product type** (`GEO` / `SLC` — never mixed),
+- same **observation direction** (left / right),
+- same **orbit direction** (ascending / descending),
+- same **polarization** (`HH` / `VV`),
+- same **platform / satellite** (`capella-NN`),
+
+…**and** whose **APC position relative to scene center** and **APC velocity**
+directions each agree within **±2°** (computed from the extended metadata
+vectors above). Items are clustered on these two directions with
+**complete-linkage** — every pair in a group is mutually within ±2°, so any two
+members are interferable (single-linkage was rejected because it can chain items
+that are not mutually similar). The two vectors encode every relevant angle —
+look, incidence, azimuth, squint, observation and orbit direction — so this is
+one principled similarity test rather than a stack of separate angle tolerances.
+
+## Cap N and selection
+
+- Each group is sorted by acquisition `datetime` (newest first).
+- If `len(group) > N`, keep only the **latest N**; otherwise keep all members.
+- `N` is a runtime argument (`--max-per-group N`). Omit it or pass `all` to
+  download the entire dataset (no cap).
+- **Product selection** (`--products`): which product types to form groups for
+  and download — `geo` (default, GEO only), `slc` (SLC only), or `all` (both).
+  Since GEO and SLC never share a group, this is a filter applied before
+  grouping: only items whose `product_type` is in the chosen set are passed to
+  Phase 4 onward. The default (`geo`) yields amplitude change-detection stacks;
+  `all` also pulls the SLC stacks needed for coherent interferometry.
+- After grouping + capping, HEAD only the **selected** data assets and sum their
+  `Content-Length` → the bounded total; `shutil.disk_usage(downloadRoot)` with a
+  ×1.05 margin; prompt `y/N`; abort cleanly if declined or insufficient.
+
+## Non-goals
+
+- Other Capella open-data collections (only the IEEE 2026 contest dataset).
+- Inventing a CLI; the project is driven by scripts run from VS Code (F5).
+  `--max-per-group` is an argument to the orchestrating script, not a packaged
+  command.
+- Processing imagery — v1 only downloads and organizes; analysis is the
+  researcher's job (v2).
+
+## Phase 0 — Project skeleton (done as part of this setup)
+
+- Package `capellaIeeeInterface` with `COLLECTION_URL` exported; smoke test
+  imports it. Gate green on the skeleton (package fully covered by
+  `tests/test_smoke.py`, zero branches → ≥ 90%).
+- DoD: `uv run python scripts/check.py` passes.
+
+## Phase 1 — Catalog reader
+
+Goal: enumerate every item with its equality keys, footprint, datetime, and asset
+hrefs (no imagery, no extended metadata yet).
+
+- Component `catalogReader`: load the collection via `pystac`, resolve relative
+  links, fetch each STAC item JSON, yield item records `{id, datetime, bbox,
+  geometry, productType, observationDirection, orbitState, polarization,
+  platform, assets: {role: href}}`.
+- DoD: against the live `COLLECTION_URL`, produce a manifest of all ~1582 items
+  with their equality keys; unit-tested against a small synthetic STAC fixture
+  (no network in tests).
+- Verify: gate + a test that the manifest count and equality-key extraction are
+  consistent.
+
+## Phase 2 — Area-of-interest clustering
+
+Goal: assign each item an `areaOfInterestId` from its footprint.
+
+- Component `clusterAreas`: cluster item `bbox`/`geometry` centroids (DBSCAN on
+  centroid distance; the contest AOIs are a small set of compact clusters).
+- Decide a stable area label so reruns land files in the same folders.
+- DoD: all items assigned; clusters spatially compact; reruns deterministic.
+- Verify: gate + tests with synthetic footprints asserting cluster structure and
+  determinism.
+
+## Phase 3 — Metadata pre-pass (APC vectors)
+
+Goal: extract, per item, the APC position-relative and velocity unit vectors
+needed for geometry grouping. Cache to disk so reruns don't refetch.
+
+- Component `metadataPrepass`: fetch each item's `_extended.json` asset, extract
+  `collect.state.state_vectors` and `collect.image.center_pixel.target_position`
+  + `center_time`. Interpolate the orbit to `center_time` (or pick nearest state
+  vector). Compute `apcPosRel = statePos − targetPos` and `apcVel = stateVel`;
+  store their unit vectors keyed by item id, with the extended JSON cached on
+  disk.
+- DoD: every item has a cached `(apcPosRelUnit, apcVelUnit)`; reruns reuse the
+  cache. Tested with a synthetic extended-metadata fixture.
+- Verify: gate + tests asserting vector extraction and cache reuse.
+
+## Phase 4 — Geometry grouping
+
+Goal: partition each AOI's items into interferometric / change-detection groups.
+
+- Component `groupGeometries`: within each (AOI × product_type ×
+  observation_direction × orbit_state × polarization × platform) family, cluster
+  items by angular similarity of `apcPosRelUnit` and `apcVelUnit`, each within
+  ±2°, using **complete-linkage** (every pair in a group mutually within ±2°).
+  Emit an index (`groups.json`) mapping `areaOfInterestId` → `groupId` → member
+  item ids + group geometry summary.
+- DoD: every item belongs to exactly one group; every pair within a group is
+  within ±2° on both vectors; deterministic across reruns.
+- Verify: gate + tests with synthetic vectors asserting known-similar and
+  known-dissimilar pairs are classified correctly, the family keys are honored,
+  and complete-linkage rejects chainable-but-not-mutual members.
+
+## Phase 5 — Cap N, estimate, confirm
+
+Goal: select which images to download and bound the total before touching imagery.
+
+- Component `selectAndEstimate`: apply the `--products` filter (default GEO only),
+  then sort each group by `datetime`; keep the latest N (or all when `N` is
+  unset / `all`). HEAD the selected data assets → per-asset `Content-Length`;
+  sum per group and total. `shutil.disk_usage(downloadRoot)` with a ×1.05
+  margin; prompt `y/N`; abort cleanly if declined or insufficient.
+- DoD: a run with `N` set downloads ≤ N images per group; a run with `all`
+  selects the entire dataset; the `--products` filter restricts which product
+  types are selected (default GEO only); all report the bounded total and abort
+  on insufficient space or user decline. Tested with a mocked free-space value
+  and a synthetic selection.
+- Verify: gate + tests asserting the cap, the size sum, and the abort paths.
+
+## Phase 6 — Resumable, reliable downloader
+
+Goal: complete the download despite network disruptions; only user interrupt
+stops it.
+
+- Component `downloadAsset`: stream a single selected asset to its target path
+  with `httpx` + HTTP Range to resume from the existing partial file. Verify
+  final size against `Content-Length` (and a checksum if the catalog provides
+  one). Retry loop with backoff for transient HTTP/transport errors; a partial
+  file is continued, not restarted. Idempotent: a fully present, correct file is
+  skipped.
+- Component `downloadAll` (the orchestrating entry run via F5): tie Phases 1–6
+  together — read catalog → cluster AOIs → metadata pre-pass → group geometries
+  → cap N + estimate + confirm → download every selected asset into
+  `<areaOfInterest>/<groupId>/<itemId>/`, keeping each item's `_extended.json`.
+- DoD: after a run, every selected asset exists at the expected path with the
+  expected size; a rerun after a simulated interruption completes the set.
+- Verify: gate + tests against a local HTTP fixture (tiny `httpx` mock server)
+  asserting resume, retry, skip-if-complete, and correct on-disk layout.
+
+## Phase 7 (v2) — Interferometry / change-detection on the organized stacks
+
+Goal: use the downloaded, per-group stacks for downstream processing.
+
+- Use `rasterio` to read GeoTIFF CRS/transform/pixels where needed.
+- Coherent interferometry on SLC groups; amplitude change detection on GEO (and
+  SLC) groups. Reuse the `groups.json` index from Phase 4.
+- DoD / verify: to be defined when v1 is stable.
+
+## Cross-cutting risks / spikes
+
+- **Relative STAC link resolution**: confirm `pystac` resolves the `../` item
+  links against the remote collection URL. Spike early in Phase 1.
+- **Extended-metadata schema**: confirm `collect.state.state_vectors` and
+  `collect.image.center_pixel.target_position` are present and consistently
+  shaped across GEO and SLC items and across satellites. Spike early in Phase 3.
+- **Orbit interpolation to `center_time`**: confirm nearest-vs-interpolated state
+  vector is accurate enough for a ±2° angular test (the state vectors are spaced
+  ~seconds apart; nearest is likely fine). Phase 3.
+- **Range/resume correctness on S3**: verify partial-file resume against the
+  real `Accept-Ranges` endpoint with a small asset (e.g. a thumbnail) before
+  trusting it on multi-GB GeoTIFFs. Phase 6.
+- **Network reliability**: the retry loop must distinguish resumable
+  (incomplete file) from complete (skip). Phase 6 tests must simulate both.
+- **Grouping linkage**: complete-linkage guarantees every pair in a group is
+  mutually within ±2° (interferable) at the cost of smaller groups; revisit if
+  groups turn out too small to be useful. Phase 4.

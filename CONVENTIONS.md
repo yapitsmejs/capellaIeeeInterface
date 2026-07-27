@@ -20,8 +20,8 @@ the quantity's name.
   - Unitless quantities are plain camelCase: `pixelWiseDelay`, `interpValues`,
     `phaseCorrection`.
 - **Modules / files & the import package:** camelCase — `normalizeSignal.py`,
-  `computeStats.py`, the package `myProject/`. Private modules lead with an
-  underscore: `_chunking.py`, `_phaseCorrelationCore.py`.
+  `computeStats.py`, the package `capellaIeeeInterface/`. Private modules lead
+  with an underscore: `_chunking.py`, `_phaseCorrelationCore.py`.
 - **Functions:** camelCase public — `formImage`, `computeFbr`, `getTxPos`.
   Private helpers are `_camelCase` — `_robustMode`, `_selfcheck`. Backend-dispatch
   compute cores use the `_<func>_core(..., xp)` pattern (one code path for
@@ -38,8 +38,8 @@ the quantity's name.
 - **Type hints are required** on public functions. Use PEP 604/585 style:
   `x | None`, `list[int]`, `dict[str, float]`, `tuple[float, float] | None`. Do
   not use `typing.Optional` / `typing.List`. Enforced by **mypy**
-  (`uv run mypy src/myProject`, and via the gate) — the gate fails on an untyped
-  public function.
+  (`uv run mypy src/capellaIeeeInterface`, and via the gate) — the gate fails on
+  an untyped public function.
 - **Group imports** in order: future → stdlib → third-party → local, with a
   blank line between groups. Let `ruff` (rule `I`) own the ordering.
 - **Google-style docstrings** on every public function:
@@ -80,7 +80,7 @@ keeps it that way.
   `testVersionIsSet`, `testClampValue_clampsBelowLow`. (Same camelCase rule as
   the rest of the codebase; `N`/pep8-naming stays excluded in ruff.)
 - **Layout:** one `tests/test_<module>.py` per source module
-  (`example.py` → `tests/test_example.py`). `test_smoke.py` is the lone
+  (`<module>.py` → `tests/test_<module>.py`). `test_smoke.py` is the lone
   cross-cutting smoke test.
 
 ## Commit convention

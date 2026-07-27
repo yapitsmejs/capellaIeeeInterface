@@ -1,8 +1,13 @@
 from __future__ import annotations
 
-import myProject
+import capellaIeeeInterface
 
 
 def testVersionIsSet():
-    assert isinstance(myProject.__version__, str)
-    assert myProject.__version__
+    assert isinstance(capellaIeeeInterface.__version__, str)
+    assert capellaIeeeInterface.__version__
+
+
+def testCollectionUrlIsSet():
+    assert isinstance(capellaIeeeInterface.COLLECTION_URL, str)
+    assert capellaIeeeInterface.COLLECTION_URL.startswith("https://")
