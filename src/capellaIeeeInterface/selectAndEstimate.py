@@ -74,11 +74,14 @@ class SelectionEstimate:
         perGroup: ``{areaOfInterestId/groupId: bytes}`` for each group with at
             least one asset (group ids are scoped per AOI, so the key is
             globally unique).
+        perAsset: ``{itemId: bytes}`` for each selected asset -- the per-asset
+            expected size used by the downloader to verify completion.
     """
 
     assets: tuple[SelectedAsset, ...]
     totalBytes: int
     perGroup: dict[str, int]
+    perAsset: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -214,17 +217,24 @@ def estimateTotalBytes(
             network is needed.
 
     Returns:
-        The per-group (keyed by globally-unique ``areaOfInterestId/groupId``)
-        and total size estimate.
+        The per-group (keyed by globally-unique ``areaOfInterestId/groupId``),
+        per-asset, and total size estimate.
     """
     perGroup: dict[str, int] = {}
+    perAsset: dict[str, int] = {}
     total = 0
     for a in assets:
         size = fetchSize(a.href)
         key = _groupKey(a)
         perGroup[key] = perGroup.get(key, 0) + size
+        perAsset[a.itemId] = size
         total += size
-    return SelectionEstimate(assets=tuple(assets), totalBytes=total, perGroup=perGroup)
+    return SelectionEstimate(
+        assets=tuple(assets),
+        totalBytes=total,
+        perGroup=perGroup,
+        perAsset=perAsset,
+    )
 
 
 def confirmDownload(

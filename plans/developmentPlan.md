@@ -244,7 +244,7 @@ Goal: select which images to download and bound the total before touching imager
   largest stacks at 88 GB + 86 GB). `scripts/runSelect.py` drives the live
   validation. Gate green, 100% branch coverage on `selectAndEstimate.py`.
 
-## Phase 6 — Resumable, reliable downloader
+## Phase 6 — Resumable, reliable downloader (done)
 
 Goal: complete the download despite network disruptions; only user interrupt
 stops it.
@@ -263,6 +263,29 @@ stops it.
   expected size; a rerun after a simulated interruption completes the set.
 - Verify: gate + tests against a local HTTP fixture (tiny `httpx` mock server)
   asserting resume, retry, skip-if-complete, and correct on-disk layout.
+- Result: `downloadAsset(href, target, expectedSize, *, transport,
+  expectedSha256, maxAttempts)` streams the asset with `httpx`, resuming from the
+  on-disk partial via HTTP `Range` (a partial file is **continued**, not
+  restarted; an oversize corrupt partial is truncated and re-fetched). A 200
+  response that ignores `Range` restarts from offset 0. Transient `httpx` errors
+  and short reads are retried with backoff, resuming each time; the loop is
+  bounded by `maxAttempts` (5) total transfer attempts. A fully present file of
+  the expected size (and matching optional SHA-256) is skipped; a size match with
+  a checksum mismatch forces a re-download. Final size is verified. `downloadAll`
+  writes each selected asset to
+  `<downloadRoot>/<aoi>/<groupId>/<itemId>/<dataFilename>` via `downloadAsset`
+  and, when a metadata provider is given, places the item's `_extended.json`
+  alongside it; the size estimate gained a per-asset `perAsset` map feeding each
+  download's expected size. Tests via a stateful `httpx.MockTransport` server
+  (honouring `Range`, simulating drops and transient failures) cover full
+  download, skip-if-complete, resume-from-partial, multi-request resume,
+  retry-then-succeed, raise-after-max, never-completes, oversize restart,
+  ignored-Range restart, checksum match/mismatch, and the `downloadAll` on-disk
+  layout. **Live S3 resume smoke** (`scripts/runDownloadSmoke.py`) downloaded a
+  1.43 MB thumbnail fully, then resumed a first-half partial to the full size —
+  resumed bytes matched the full download by size **and** SHA-256, confirming
+  `Accept-Ranges: bytes` resume on the real endpoint. Gate green, 100% branch
+  coverage on `downloader.py`.
 
 ## Phase 7 (v2) — Interferometry / change-detection on the organized stacks
 

@@ -255,6 +255,7 @@ def testEstimateTotalBytes_sumsPerGroupAndTotal() -> None:
 
     assert estimate.totalBytes == 350
     assert estimate.perGroup == {"aoi-001/grp-001": 300, "aoi-002/grp-002": 50}
+    assert estimate.perAsset == {"a": 100, "b": 200, "c": 50}
     assert len(estimate.assets) == 3
 
 
@@ -321,6 +322,7 @@ def _estimate(totalBytes: int) -> SelectionEstimate:
         ),
         totalBytes=totalBytes,
         perGroup={"grp-001": totalBytes},
+        perAsset={"a": totalBytes},
     )
 
 
