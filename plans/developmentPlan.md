@@ -137,7 +137,7 @@ Goal: assign each item an `areaOfInterestId` from its footprint.
   Tune `epsMeters` if areas split or merge unexpectedly. Gate green, 100%
   branch coverage on `clusterAreas.py`.
 
-## Phase 3 — Metadata pre-pass (APC vectors)
+## Phase 3 — Metadata pre-pass (APC vectors) (done)
 
 Goal: extract, per item, the APC position-relative and velocity unit vectors
 needed for geometry grouping. Cache to disk so reruns don't refetch.
@@ -151,6 +151,21 @@ needed for geometry grouping. Cache to disk so reruns don't refetch.
 - DoD: every item has a cached `(apcPosRelUnit, apcVelUnit)`; reruns reuse the
   cache. Tested with a synthetic extended-metadata fixture.
 - Verify: gate + tests asserting vector extraction and cache reuse.
+- Result: `extractApcVectors(metadata)` is the pure dict→vectors layer;
+  `metadataPrepass(items, cacheDir, *, fetchExtendedMetadata=...)` fetches each
+  item's `metadata` asset (httpx, 5 attempts with backoff, injectable for tests),
+  caches the raw JSON to `cacheDir/<itemId>_extended.json`, and returns
+  `{itemId: ApcVectors}`. The orbit (position and velocity) is **linearly
+  interpolated** to `center_time` between the bracketing state vectors (clamped
+  to the nearest endpoint when out of span), then `apcPosRel = statePos −
+  targetPos` and `apcVel = stateVel` are normalised to unit vectors. Schema spike
+  confirmed `collect.state.state_vectors` (ECEF `{time, position[3], velocity[3]}`,
+  ~100–120 per item) and `collect.image.center_pixel.{target_position, center_time}`
+  are present and identically shaped across GEO and SLC items; `center_time`
+  falls inside the state-vector span, so interpolation is well-posed. Cache reuse
+  (read-on-rerun, fetch-and-write-on-miss) and the retry/success/raise paths are
+  covered with `httpx.MockTransport` (no network). Gate green, 100% branch
+  coverage on `metadataPrepass.py`.
 
 ## Phase 4 — Geometry grouping
 
