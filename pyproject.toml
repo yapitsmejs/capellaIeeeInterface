@@ -14,7 +14,7 @@ dependencies = [
     "pystac>=1.10",
     "httpx>=0.27",
     "truststore>=0.10",
-    "tqdm>=4.66",
+    "tqdm>=4.70.0",
     "rasterio>=1.4",
 ]
 
