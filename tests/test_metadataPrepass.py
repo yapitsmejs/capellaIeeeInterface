@@ -11,6 +11,7 @@ from capellaIeeeInterface import metadataPrepass
 from capellaIeeeInterface.catalogReader import CatalogItem
 from capellaIeeeInterface.metadataPrepass import (
     ApcVectors,
+    _collectId,
     _fetchExtendedMetadataHttpx,
     extractApcVectors,
 )
@@ -53,6 +54,22 @@ def _catalogItem(id_: str = "item-1", metadataHref: str = "https://x/ext.json") 
         polarization="HH",
         platform="capella-13",
         assets={"metadata": metadataHref},
+    )
+
+
+def _siblingItem(product: str) -> CatalogItem:
+    """A GEO or SLC sibling of one collect, keyed to share a collect id."""
+    return CatalogItem(
+        id=f"CAPELLA_C06_SP_{product}_VV_20230820182819_20230820182842",
+        datetime=datetime(2025, 1, 1, tzinfo=UTC),
+        bbox=[0.0, 0.0, 1.0, 1.0],
+        geometry={"type": "Polygon", "coordinates": []},
+        productType=product,
+        observationDirection="left",
+        orbitState="ascending",
+        polarization="VV",
+        platform="capella-06",
+        assets={"metadata": f"https://x/{product}.json"},
     )
 
 
@@ -367,3 +384,80 @@ def testMetadataPrepass_nonObjectCacheRaisesTypeError(tmp_path: Path) -> None:
         runPrepass(
             [_catalogItem()], tmp_path, fetchExtendedMetadata=lambda href: _syntheticPayload()
         )
+
+
+# --- metadataPrepass: per-collect dedup of GEO/SLC siblings ---
+
+
+def testCollectId_stripsProductTokenSoSiblingsShare() -> None:
+    geo = _siblingItem("GEO")
+    slc = _siblingItem("SLC")
+
+    assert _collectId(geo) == _collectId(slc)
+    assert _collectId(geo) == "CAPELLA_C06_SP_VV_20230820182819_20230820182842"
+
+
+def testCollectId_fallsBackToFullIdWhenProductTokenAbsent() -> None:
+    # _catalogItem() has id "item-1" and productType "GEO" (not a token in the id).
+    assert _collectId(_catalogItem()) == "item-1"
+
+
+def testMetadataPrepass_fetchesOncePerCollectForGEOandSLCSiblings(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def fetch(href: str) -> dict[str, object]:
+        calls.append(href)
+        return _syntheticPayload()
+
+    items = [_siblingItem("SLC"), _siblingItem("GEO")]  # order shouldn't matter
+
+    result = runPrepass(items, tmp_path, fetchExtendedMetadata=fetch)
+
+    assert len(calls) == 1  # one fetch per collect, not per item
+    assert set(result) == {items[0].id, items[1].id}
+    # siblings share the primary's vectors (GEO sorts before SLC -> GEO is primary).
+    assert result[items[0].id] == result[items[1].id]
+    assert (tmp_path / f"{items[1].id}_extended.json").exists()  # primary (GEO) cached
+    assert not (tmp_path / f"{items[0].id}_extended.json").exists()  # SLC not cached
+
+
+def testMetadataPrepass_dedupsAcrossManyCollects(tmp_path: Path) -> None:
+    # Two collects (two start timestamps), each with a GEO+SLC sibling pair.
+    items = [
+        _siblingItem("GEO"),
+        _siblingItem("SLC"),
+        CatalogItem(
+            id="CAPELLA_C06_SP_GEO_VV_20230827191514_20230827191542",
+            datetime=datetime(2025, 1, 1, tzinfo=UTC),
+            bbox=[0.0, 0.0, 1.0, 1.0],
+            geometry={"type": "Polygon", "coordinates": []},
+            productType="GEO",
+            observationDirection="left",
+            orbitState="ascending",
+            polarization="VV",
+            platform="capella-06",
+            assets={"metadata": "https://x/geo2.json"},
+        ),
+        CatalogItem(
+            id="CAPELLA_C06_SP_SLC_VV_20230827191514_20230827191542",
+            datetime=datetime(2025, 1, 1, tzinfo=UTC),
+            bbox=[0.0, 0.0, 1.0, 1.0],
+            geometry={"type": "Polygon", "coordinates": []},
+            productType="SLC",
+            observationDirection="left",
+            orbitState="ascending",
+            polarization="VV",
+            platform="capella-06",
+            assets={"metadata": "https://x/slc2.json"},
+        ),
+    ]
+    calls: list[str] = []
+
+    def fetch(href: str) -> dict[str, object]:
+        calls.append(href)
+        return _syntheticPayload()
+
+    result = runPrepass(items, tmp_path, fetchExtendedMetadata=fetch)
+
+    assert len(calls) == 2  # one fetch per collect, two collects
+    assert set(result) == {i.id for i in items}

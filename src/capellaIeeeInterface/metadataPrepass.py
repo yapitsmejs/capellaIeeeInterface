@@ -1,4 +1,4 @@
-"""Extract each item's APC geometry vectors from its extended metadata.
+"""Extract each collect's APC geometry vectors from its extended metadata.
 
 Phase 3 of the development plan: for every catalog item, fetch the
 ``_extended.json`` asset, read ``collect.state.state_vectors`` and
@@ -7,6 +7,17 @@ orbit to ``center_time``, and compute the APC position relative to scene centre
 (``statePos - targetPos``) and the APC velocity. Their unit vectors are the
 geometry similarity inputs for Phase 4 grouping. The extended JSON is cached on
 disk so reruns do not refetch.
+
+Capella publishes the GEO and SLC products of one collect as **separate STAC
+items** with separate ``metadata`` assets, but their APC geometry is effectively
+identical (same orbit, same scene centre -- geocoding is a product-level image
+transform that does not move the satellite or the scene centre). So
+``metadataPrepass`` fetches **one** extended-metadata document per *collect*
+(identified by the item id with its ``GEO``/``SLC`` token removed) and reuses
+the extracted vectors for every sibling, roughly halving the fetches versus a
+per-item pass. The fetched JSON is cached under the primary sibling's id;
+non-primary siblings get no cache file (their product-specific metadata, if
+needed at download time, is fetched on demand by the caller).
 
 The pure extraction (``extractApcVectors``) is dict -> vectors and has no
 network; ``metadataPrepass`` is the fetching + caching layer with an injectable
@@ -142,11 +153,15 @@ def metadataPrepass(
     *,
     fetchExtendedMetadata: Callable[[str], Mapping[str, object]] = _fetchExtendedMetadataHttpx,
 ) -> dict[str, ApcVectors]:
-    """Fetch (or read cached) extended metadata for every item and extract its vectors.
+    """Fetch (or read cached) extended metadata per *collect* and extract vectors.
 
-    Each item's ``metadata`` asset href is fetched once and the JSON is written
-    to ``cacheDir/<itemId>_extended.json``; on a rerun the cache is read instead
-    of refetched. Every item in ``items`` must carry a ``metadata`` asset.
+    Items are grouped into collects by :func:`_collectId` (the item id with its
+    ``GEO``/``SLC`` token removed). One extended-metadata document is fetched
+    per collect -- from the primary (lexicographically smallest id) sibling --
+    and its APC vectors are reused for every sibling, since GEO and SLC of one
+    collect share the same orbit and scene centre. The fetched JSON is cached
+    at ``cacheDir/<primaryItemId>_extended.json``; on a rerun the cache is read
+    instead of refetched. Every item must carry a ``metadata`` asset.
 
     Args:
         items: Catalog items to process.
@@ -155,24 +170,45 @@ def metadataPrepass(
             injected in tests so no network is needed.
 
     Returns:
-        A mapping ``{item id: ApcVectors}`` covering every input item.
+        A mapping ``{item id: ApcVectors}`` covering every input item;
+        siblings of one collect share the same ``ApcVectors``.
 
     Raises:
         KeyError: If an item lacks a ``metadata`` asset href.
     """
     cacheDir.mkdir(parents=True, exist_ok=True)
-    out: dict[str, ApcVectors] = {}
+    byCollect: dict[str, list[CatalogItem]] = {}
     for item in items:
-        href = item.assets["metadata"]
-        cacheFile = cacheDir / f"{item.id}_extended.json"
+        byCollect.setdefault(_collectId(item), []).append(item)
+    out: dict[str, ApcVectors] = {}
+    for members in byCollect.values():
+        primary = min(members, key=lambda m: m.id)
+        cacheFile = cacheDir / f"{primary.id}_extended.json"
         metadata: Mapping[str, object]
         if cacheFile.exists():
             metadata = _loadJson(cacheFile)
         else:
-            metadata = fetchExtendedMetadata(href)
+            metadata = fetchExtendedMetadata(primary.assets["metadata"])
             _dumpJson(cacheFile, metadata)
-        out[item.id] = extractApcVectors(metadata)
+        vectors = extractApcVectors(metadata)
+        for member in members:
+            out[member.id] = vectors
     return out
+
+
+def _collectId(item: CatalogItem) -> str:
+    """Collect id: the item id with its product-type token removed.
+
+    A collect's GEO and SLC products share an id up to the ``GEO``/``SLC``
+    token -- e.g. ``CAPELLA_C06_SP_GEO_VV_...`` and ``CAPELLA_C06_SP_SLC_VV_...``
+    both map to ``CAPELLA_C06_SP_VV_...`` -- so they dedup to one fetch. If the
+    product-type token is absent from the id, the id is returned unchanged (no
+    sibling to dedup against: the item is its own collect).
+    """
+    tokens = item.id.split("_")
+    if item.productType in tokens:
+        tokens = [t for t in tokens if t != item.productType]
+    return "_".join(tokens)
 
 
 def _loadJson(path: Path) -> dict[str, object]:

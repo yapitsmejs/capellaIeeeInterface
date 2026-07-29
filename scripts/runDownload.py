@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -77,13 +77,46 @@ def _makeSizeFetcher(client: httpx.Client):
     return fetchSize
 
 
-def _metadataFromCache(itemId: str) -> bytes | None:
-    """Return the cached ``_extended.json`` bytes for an item, or None."""
-    cacheFile = _CACHE_DIR / f"{itemId}_extended.json"
-    if cacheFile.exists():
-        return cacheFile.read_bytes()
-    print(f"  warning: no cached metadata for {itemId}", flush=True)
-    return None
+def _fetchBytesWithRetry(client: httpx.Client, url: str) -> bytes:
+    """GET ``url`` as bytes, retrying transient HTTP/transport errors."""
+    for attempt in range(1, _MAX_ATTEMPTS + 1):
+        try:
+            resp = client.get(url, timeout=30.0)
+            resp.raise_for_status()
+            return resp.content
+        except httpx.HTTPError:
+            if attempt == _MAX_ATTEMPTS:
+                raise
+            time.sleep(2.0 * attempt)
+    raise RuntimeError("unreachable")
+
+
+def _makeMetadataFetcher(
+    itemsById: dict[str, CatalogItem], cacheDir: Path, client: httpx.Client
+) -> Callable[[str], bytes | None]:
+    """Build a ``getMetadata(itemId)`` that reads the cache or fetches on miss.
+
+    The prepass caches extended metadata only for the primary sibling of each
+    collect, so a selected non-primary item's metadata may be absent. Fetch it
+    on demand (and cache it) so every downloaded stack still gets its own
+    ``_extended.json``. A fetch failure warns and returns None rather than
+    aborting the data download.
+    """
+
+    def get(itemId: str) -> bytes | None:
+        cacheFile = cacheDir / f"{itemId}_extended.json"
+        if cacheFile.exists():
+            return cacheFile.read_bytes()
+        href = itemsById[itemId].assets["metadata"]
+        try:
+            data = _fetchBytesWithRetry(client, href)
+        except httpx.HTTPError:
+            print(f"  warning: could not fetch metadata for {itemId}", flush=True)
+            return None
+        cacheFile.write_bytes(data)
+        return data
+
+    return get
 
 
 def _maxPerGroupType(value: str) -> int | None:
@@ -199,9 +232,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     print(f"downloading into {downloadRoot.resolve()} ...", flush=True)
-    results = downloadAll(
-        selected, itemsById, estimate, downloadRoot, getMetadata=_metadataFromCache
-    )
+    with httpx.Client(timeout=60.0) as metaClient:
+        getMetadata = _makeMetadataFetcher(itemsById, _CACHE_DIR, metaClient)
+        results = downloadAll(
+            selected, itemsById, estimate, downloadRoot, getMetadata=getMetadata
+        )
     skipped = sum(1 for r in results if r.skipped)
     print(
         f"done: {len(results)} assets ({skipped} already complete, "
