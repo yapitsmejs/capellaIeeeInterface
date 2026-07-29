@@ -234,9 +234,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"downloading into {downloadRoot.resolve()} ...", flush=True)
     with httpx.Client(timeout=60.0) as metaClient:
         getMetadata = _makeMetadataFetcher(itemsById, _CACHE_DIR, metaClient)
-        results = downloadAll(
-            selected, itemsById, estimate, downloadRoot, getMetadata=getMetadata
-        )
+        results = downloadAll(selected, itemsById, estimate, downloadRoot, getMetadata=getMetadata)
     skipped = sum(1 for r in results if r.skipped)
     print(
         f"done: {len(results)} assets ({skipped} already complete, "
