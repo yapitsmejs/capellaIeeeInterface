@@ -23,7 +23,7 @@ dev = [
     "pytest>=8",
     "pytest-cov>=5",
     "mypy>=1.11",
-    "ruff>=0.6",
+    "ruff>=0.16.3",
 ]
 
 # This project is run as scripts from VS Code (F5); no CLI entry point is shipped.
