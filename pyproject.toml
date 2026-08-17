@@ -15,7 +15,7 @@ dependencies = [
     "httpx>=0.27",
     "truststore>=0.10",
     "tqdm>=4.66",
-    "rasterio>=1.4",
+    "rasterio>=1.5.1",
 ]
 
 [project.optional-dependencies]
